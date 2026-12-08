@@ -1,19 +1,38 @@
 #!/usr/bin/env python3
-"""Make one commit per day, each adding that day's date to activity.log.
+"""Make 1 to 6 commits per day, each adding a line to activity.log.
 
 Usage: python3 backfill.py START [END]
 
 START and END are YYYY-MM-DD; END defaults to today and is never later than today.
+Each day gets a random number of commits (fewer is likelier) at random times.
 Commits are authored as $AUTHOR_NAME <$AUTHOR_EMAIL>. For them to show on a GitHub
 contribution graph, that email must belong to the account (its noreply address,
 ID+login@users.noreply.github.com, always does) and the repo must be the account's own.
-Dates already in activity.log are skipped, so a re-run only adds the missing days.
+Days already in activity.log are skipped, so a re-run only adds the missing days.
 """
 import datetime as dt
 import os
+import random
 import subprocess
 import sys
 from pathlib import Path
+
+# Relative chance of a day getting 1, 2, 3, 4, 5 or 6 commits.
+COMMITS_PER_DAY = {1: 30, 2: 25, 3: 20, 4: 12, 5: 8, 6: 5}
+
+
+def commit_times(day: dt.date, now: dt.datetime) -> list[dt.datetime]:
+    """Random, sorted commit times for one day, none later than now."""
+    count = random.choices(list(COMMITS_PER_DAY), weights=list(COMMITS_PER_DAY.values()))[0]
+    midnight = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
+    if day == now.date():
+        first, last = midnight, now
+    else:
+        # 10:00-14:00 UTC falls on the same calendar date in every time zone
+        # from UTC-10 to UTC+10.
+        first, last = midnight + dt.timedelta(hours=10), midnight + dt.timedelta(hours=14)
+    span = int((last - first).total_seconds())
+    return sorted(first + dt.timedelta(seconds=random.randint(0, span)) for _ in range(count))
 
 
 def main() -> None:
@@ -28,26 +47,24 @@ def main() -> None:
     trailer = os.environ.get("COMMIT_TRAILER", "")
 
     log = Path("activity.log")
-    logged = set(log.read_text().split()) if log.exists() else set()
-    made = 0
+    logged = {line[:10] for line in log.read_text().split()} if log.exists() else set()
+    made = days = 0
     day = start
     while day <= end:
         if day.isoformat() not in logged:
-            # Noon UTC falls on the same calendar date in every time zone from UTC-11
-            # to UTC+11; today's commit takes the current time so none is in the future.
-            when = now if day == now.date() else dt.datetime(
-                day.year, day.month, day.day, 12, tzinfo=dt.timezone.utc)
-            stamp = when.strftime("%Y-%m-%dT%H:%M:%S+0000")
-            with log.open("a") as f:
-                f.write(day.isoformat() + "\n")
-            subprocess.run(["git", "add", log.name], check=True)
-            message = f"Log {day.isoformat()}" + (f"\n\n{trailer}" if trailer else "")
-            env = {**os.environ, **author,
-                   "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
-            subprocess.run(["git", "commit", "-q", "-m", message], check=True, env=env)
-            made += 1
+            days += 1
+            for when in commit_times(day, now):
+                with log.open("a") as f:
+                    f.write(f"{when:%Y-%m-%dT%H:%M:%SZ}\n")
+                subprocess.run(["git", "add", log.name], check=True)
+                stamp = f"{when:%Y-%m-%dT%H:%M:%S+0000}"
+                message = f"Log {when:%Y-%m-%d %H:%M}" + (f"\n\n{trailer}" if trailer else "")
+                env = {**os.environ, **author,
+                       "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+                subprocess.run(["git", "commit", "-q", "-m", message], check=True, env=env)
+                made += 1
         day += dt.timedelta(days=1)
-    print(f"{made} commits made for {start} to {end}")
+    print(f"{made} commits made over {days} days, {start} to {end}")
 
 
 if __name__ == "__main__":
